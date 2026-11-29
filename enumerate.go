@@ -23,6 +23,10 @@ type pathOutcome struct {
 }
 
 func enumerateDirectories(ctx context.Context, cfg scanConfig, service *httpService, target *url.URL, baseline *httpResult) ([]enumResult, error) {
+	return enumerateDirectoriesWithFindings(ctx, cfg, service, target, baseline)
+}
+
+func enumerateDirectoriesWithFindings(ctx context.Context, cfg scanConfig, service *httpService, target *url.URL, baseline *httpResult) ([]enumResult, error) {
 	queue := []pathJob{{path: "", depth: 0}}
 	visited := make(map[string]struct{})
 	var found []enumResult
@@ -33,22 +37,26 @@ func enumerateDirectories(ctx context.Context, cfg scanConfig, service *httpServ
 		}
 		level := queue
 		queue = nil
-		jobs := make([]pathJob, 0, len(level)*len(cfg.words))
-		for _, parent := range level {
-			for _, word := range cfg.words {
-				relative, ok := normalizePathCandidate(word)
-				if !ok {
-					continue
+		outcomes := scanPathJobStream(ctx, cfg.workers, func(ctx context.Context, jobs chan<- pathJob) {
+			for _, parent := range level {
+				for _, word := range cfg.words {
+					relative, ok := normalizePathCandidate(word)
+					if !ok {
+						continue
+					}
+					candidate := path.Join(parent.path, relative)
+					if _, exists := visited[candidate]; exists {
+						continue
+					}
+					visited[candidate] = struct{}{}
+					select {
+					case <-ctx.Done():
+						return
+					case jobs <- pathJob{path: candidate, depth: parent.depth}:
+					}
 				}
-				candidate := path.Join(parent.path, relative)
-				if _, exists := visited[candidate]; exists {
-					continue
-				}
-				visited[candidate] = struct{}{}
-				jobs = append(jobs, pathJob{path: candidate, depth: parent.depth})
 			}
-		}
-		outcomes := scanPathJobs(ctx, cfg.workers, jobs, service, target, baseline, cfg.extensions, false)
+		}, service, target, baseline, cfg.extensions, false)
 		for _, outcome := range outcomes {
 			if outcome.result == nil {
 				continue
@@ -64,7 +72,6 @@ func enumerateDirectories(ctx context.Context, cfg scanConfig, service *httpServ
 
 func enumerateFiles(ctx context.Context, cfg scanConfig, service *httpService, target *url.URL, baseline *httpResult, directories []enumResult) ([]enumResult, error) {
 	seen := make(map[string]struct{})
-	var jobs []pathJob
 	parents := []pathJob{{path: "", depth: 0}}
 	for _, directory := range directories {
 		parent, ok := normalizePathCandidate(directory.Name)
@@ -73,30 +80,41 @@ func enumerateFiles(ctx context.Context, cfg scanConfig, service *httpService, t
 		}
 		parents = append(parents, pathJob{path: parent, depth: directory.Depth + 1})
 	}
-	for _, parent := range parents {
-		for _, word := range cfg.words {
-			base, ok := normalizePathCandidate(word)
-			if !ok {
-				continue
-			}
-			candidates := []string{base}
-			if path.Ext(path.Base(base)) == "" && !strings.HasPrefix(path.Base(base), ".") {
-				candidates = candidates[:0]
-				for _, extension := range cfg.extensions {
-					candidates = append(candidates, base+extension)
-				}
-			}
-			for _, candidate := range candidates {
-				fullPath := path.Join(parent.path, candidate)
-				if _, ok := seen[fullPath]; ok {
+	outcomes := scanPathJobStream(ctx, cfg.workers, func(ctx context.Context, jobs chan<- pathJob) {
+		for _, parent := range parents {
+			for _, word := range cfg.words {
+				base, ok := normalizePathCandidate(word)
+				if !ok {
 					continue
 				}
-				seen[fullPath] = struct{}{}
-				jobs = append(jobs, pathJob{path: fullPath, depth: parent.depth})
+				if path.Ext(path.Base(base)) != "" || strings.HasPrefix(path.Base(base), ".") {
+					fullPath := path.Join(parent.path, base)
+					if _, exists := seen[fullPath]; exists {
+						continue
+					}
+					seen[fullPath] = struct{}{}
+					select {
+					case <-ctx.Done():
+						return
+					case jobs <- pathJob{path: fullPath, depth: parent.depth}:
+					}
+					continue
+				}
+				for _, extension := range cfg.extensions {
+					fullPath := path.Join(parent.path, base+extension)
+					if _, exists := seen[fullPath]; exists {
+						continue
+					}
+					seen[fullPath] = struct{}{}
+					select {
+					case <-ctx.Done():
+						return
+					case jobs <- pathJob{path: fullPath, depth: parent.depth}:
+					}
+				}
 			}
 		}
-	}
-	outcomes := scanPathJobs(ctx, cfg.workers, jobs, service, target, baseline, cfg.extensions, true)
+	}, service, target, baseline, cfg.extensions, true)
 	var found []enumResult
 	for _, outcome := range outcomes {
 		if outcome.result != nil {
@@ -110,17 +128,23 @@ func enumerateFiles(ctx context.Context, cfg scanConfig, service *httpService, t
 }
 
 func scanPathJobs(ctx context.Context, workers int, jobs []pathJob, service *httpService, target *url.URL, baseline *httpResult, extensions []string, fileMode bool) []pathOutcome {
+	return scanPathJobStream(ctx, workers, func(ctx context.Context, jobCh chan<- pathJob) {
+		for _, job := range jobs {
+			select {
+			case <-ctx.Done():
+				return
+			case jobCh <- job:
+			}
+		}
+	}, service, target, baseline, extensions, fileMode)
+}
+
+func scanPathJobStream(ctx context.Context, workers int, produce func(context.Context, chan<- pathJob), service *httpService, target *url.URL, baseline *httpResult, extensions []string, fileMode bool) []pathOutcome {
 	if workers < 1 {
 		workers = 1
 	}
-	if workers > len(jobs) {
-		workers = len(jobs)
-	}
-	if workers == 0 {
-		return nil
-	}
-	jobCh := make(chan pathJob)
-	resultCh := make(chan pathOutcome, len(jobs))
+	jobCh := make(chan pathJob, workers*2)
+	resultCh := make(chan pathOutcome, workers*2)
 	var group sync.WaitGroup
 	for i := 0; i < workers; i++ {
 		group.Add(1)
@@ -135,7 +159,7 @@ func scanPathJobs(ctx context.Context, workers int, jobs []pathJob, service *htt
 				if err != nil {
 					continue
 				}
-				if !fileMode && (response.StatusCode >= 400 || !responsesDiffer(response, baseline)) {
+				if !fileMode && response.StatusCode >= 300 && response.StatusCode != http.StatusNotFound && responsesDiffer(response, baseline) {
 					slashURL := *requestURL
 					if !strings.HasSuffix(slashURL.Path, "/") {
 						slashURL.Path += "/"
@@ -178,19 +202,19 @@ func scanPathJobs(ctx context.Context, workers int, jobs []pathJob, service *htt
 				if len(response.Redirects) > 0 {
 					result.Evidence = append(result.Evidence, "redirect chain: "+strings.Join(response.Redirects, " -> "))
 				}
-				resultCh <- pathOutcome{job: job, result: &result}
+				if service.onFinding != nil {
+					service.onFinding(result)
+				}
+				select {
+				case <-ctx.Done():
+				case resultCh <- pathOutcome{job: job, result: &result}:
+				}
 			}
 		}()
 	}
 	go func() {
 		defer close(jobCh)
-		for _, job := range jobs {
-			select {
-			case <-ctx.Done():
-				return
-			case jobCh <- job:
-			}
-		}
+		produce(ctx, jobCh)
 	}()
 	go func() {
 		group.Wait()
@@ -370,12 +394,16 @@ func enumerateVHosts(ctx context.Context, cfg scanConfig, service *httpService, 
 				if response.BodyHash != catchAllResponse.BodyHash {
 					evidence = append(evidence, "response body fingerprint differs from catch-all response")
 				}
-				resultCh <- enumResult{
+				result := enumResult{
 					Type: typeVHost, Name: candidate, URL: hostURL(target, candidate).String(), FinalURL: response.FinalURL,
 					StatusCode: response.StatusCode, Status: response.Status, ContentType: response.ContentType,
 					ContentDisposition: response.Disposition, Size: response.Size, SizeKnown: response.SizeKnown, Title: response.Title, Server: response.Server,
 					Location: response.Location, Confidence: confidence, Evidence: evidence,
 				}
+				if service.onFinding != nil {
+					service.onFinding(result)
+				}
+				resultCh <- result
 			}
 		}()
 	}

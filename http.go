@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const maxResponseBody = 1024 * 1024
+const maxResponseBody = 64 * 1024
 const maxRedirects = 5
 
 var titlePattern = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
@@ -30,13 +30,16 @@ type rateLimiter struct {
 }
 
 func newRateLimiter(perSecond int) *rateLimiter {
-	if perSecond < 1 {
-		perSecond = 1
+	if perSecond <= 0 {
+		return &rateLimiter{}
 	}
 	return &rateLimiter{interval: time.Second / time.Duration(perSecond)}
 }
 
 func (r *rateLimiter) wait(ctx context.Context) error {
+	if r.interval == 0 {
+		return ctx.Err()
+	}
 	r.mu.Lock()
 	now := time.Now()
 	start := r.next
@@ -57,10 +60,11 @@ func (r *rateLimiter) wait(ctx context.Context) error {
 }
 
 type httpService struct {
-	client  *http.Client
-	limiter *rateLimiter
-	method  string
-	timeout time.Duration
+	client    *http.Client
+	limiter   *rateLimiter
+	method    string
+	timeout   time.Duration
+	onFinding func(enumResult)
 }
 
 type httpResult struct {
@@ -88,8 +92,8 @@ func newHTTPService(timeout time.Duration, rate int, method string) *httpService
 		Proxy:                 http.ProxyFromEnvironment,
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
-		MaxIdleConnsPerHost:   20,
+		MaxIdleConns:          1000,
+		MaxIdleConnsPerHost:   500,
 		IdleConnTimeout:       60 * time.Second,
 		TLSHandshakeTimeout:   timeout,
 		ResponseHeaderTimeout: timeout,
@@ -122,7 +126,7 @@ func (s *httpService) pinned(ip string) *httpService {
 	}
 	client := *s.client
 	client.Transport = transport
-	return &httpService{client: &client, limiter: s.limiter, method: s.method, timeout: s.timeout}
+	return &httpService{client: &client, limiter: s.limiter, method: s.method, timeout: s.timeout, onFinding: s.onFinding}
 }
 
 func (s *httpService) request(ctx context.Context, target *url.URL) (*httpResult, error) {
@@ -133,7 +137,7 @@ func (s *httpService) request(ctx context.Context, target *url.URL) (*httpResult
 	if err != nil {
 		return nil, fmt.Errorf("create HTTP request: %w", err)
 	}
-	request.Header.Set("User-Agent", "Nether/0.2 (+authorized security testing)")
+	request.Header.Set("User-Agent", "Nether/2.0 (+authorized security testing)")
 	request.Header.Set("Accept", "*/*")
 
 	var redirects []string
@@ -141,6 +145,9 @@ func (s *httpService) request(ctx context.Context, target *url.URL) (*httpResult
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		if len(via) >= maxRedirects || !sameOrigin(next.URL, via[0].URL) {
 			return http.ErrUseLastResponse
+		}
+		if err := s.limiter.wait(next.Context()); err != nil {
+			return err
 		}
 		redirects = append(redirects, next.URL.String())
 		return nil

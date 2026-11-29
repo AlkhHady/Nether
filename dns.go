@@ -20,8 +20,9 @@ type dnsCandidate struct {
 
 func enumerateSubdomains(ctx context.Context, cfg scanConfig, service *httpService) ([]enumResult, *dnsReport, error) {
 	resolver := net.DefaultResolver
+	dnsLimiter := newRateLimiter(cfg.rate)
 	wildcardName := "nether-wildcard-" + randomToken() + "." + cfg.domain
-	wildcard := lookupDNS(ctx, resolver, wildcardName)
+	wildcard := lookupDNS(ctx, resolver, dnsLimiter, wildcardName)
 	wildcardIPs := make(map[string]struct{})
 	for _, ip := range wildcard.ips {
 		wildcardIPs[ip] = struct{}{}
@@ -62,7 +63,7 @@ func enumerateSubdomains(ctx context.Context, cfg scanConfig, service *httpServi
 					continue
 				default:
 				}
-				lookup := lookupDNS(ctx, resolver, name)
+				lookup := lookupDNS(ctx, resolver, dnsLimiter, name)
 				for _, ip := range lookup.ips {
 					if _, exists := wildcardIPs[ip]; exists {
 						lookup.wildcard = true
@@ -70,6 +71,18 @@ func enumerateSubdomains(ctx context.Context, cfg scanConfig, service *httpServi
 				}
 				if wildcardCNAME != "" && wildcardCNAMEValue(lookup.records) == wildcardCNAME {
 					lookup.wildcard = true
+				}
+				if service.onFinding != nil && lookup.resolved {
+					result := enumResult{
+						Type: typeSubdomain, Name: lookup.name, DNSStatus: "RESOLVED",
+						DNSRecords: lookup.records, IPs: lookup.ips, WildcardMatch: lookup.wildcard,
+						Confidence: "HIGH", Evidence: []string{"DNS lookup completed"},
+					}
+					if lookup.wildcard {
+						result.Confidence = "LOW"
+						result.Evidence = append(result.Evidence, "DNS answer matches wildcard baseline; verify manually")
+					}
+					service.onFinding(result)
 				}
 				results <- lookupResult{candidate: lookup}
 			}
@@ -142,10 +155,13 @@ func enumerateSubdomains(ctx context.Context, cfg scanConfig, service *httpServi
 	return output, dnsInfo, nil
 }
 
-func lookupDNS(ctx context.Context, resolver *net.Resolver, name string) dnsCandidate {
+func lookupDNS(ctx context.Context, resolver *net.Resolver, limiter *rateLimiter, name string) dnsCandidate {
 	candidate := dnsCandidate{name: name}
 	lookupCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
+	if err := limiter.wait(lookupCtx); err != nil {
+		return candidate
+	}
 	addresses, err := resolver.LookupIPAddr(lookupCtx, name)
 	if err == nil {
 		for _, address := range addresses {

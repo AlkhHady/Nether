@@ -84,6 +84,18 @@ func promptConfig(reader *bufio.Reader, out io.Writer, target *url.URL) (scanCon
 	if net.ParseIP(cfg.domain) != nil && (cfg.doDNS || cfg.doVHosts) {
 		return cfg, fmt.Errorf("DNS and VHost modules require a DNS base domain; use modules 2/3 for an IP-only target or enter its domain")
 	}
+	profile, err := ask(reader, out, "Performance profile (balanced/fast)", "balanced")
+	if err != nil {
+		return cfg, err
+	}
+	switch strings.ToLower(strings.TrimSpace(profile)) {
+	case "balanced":
+		cfg.workers, cfg.rate, cfg.timeout = 20, 10, 8*time.Second
+	case "fast":
+		cfg.workers, cfg.rate, cfg.timeout = 100, 0, 4*time.Second
+	default:
+		return cfg, fmt.Errorf("performance profile must be balanced or fast")
+	}
 
 	if cfg.wordlistPath, err = ask(reader, out, "Wordlist path", cfg.wordlistPath); err != nil {
 		return cfg, err
@@ -96,12 +108,17 @@ func promptConfig(reader *bufio.Reader, out io.Writer, target *url.URL) (scanCon
 		return cfg, fmt.Errorf("wordlist %q contains no usable entries", cfg.wordlistPath)
 	}
 
-	if cfg.workers, err = askInt(reader, out, "Workers (1-100)", cfg.workers, 1, 100); err != nil {
+	if cfg.workers, err = askInt(reader, out, "Workers (1-500)", cfg.workers, 1, 500); err != nil {
 		return cfg, err
 	}
-	if cfg.rate, err = askInt(reader, out, "Request rate per second (1-100)", cfg.rate, 1, 100); err != nil {
+	if cfg.rate, err = askInt(reader, out, "Request rate per second (0 = unlimited, max 10000)", cfg.rate, 0, 10000); err != nil {
 		return cfg, err
 	}
+	timeoutSeconds, err := askInt(reader, out, "Request timeout in seconds (1-60)", int(cfg.timeout/time.Second), 1, 60)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.timeout = time.Duration(timeoutSeconds) * time.Second
 	if cfg.depth, err = askInt(reader, out, "Directory recursion depth (0-5)", cfg.depth, 0, 5); err != nil {
 		return cfg, err
 	}
@@ -115,11 +132,11 @@ func promptConfig(reader *bufio.Reader, out io.Writer, target *url.URL) (scanCon
 	}
 
 	if cfg.doDNS {
-		probe, err := ask(reader, out, "Probe HTTP/HTTPS for resolved subdomains? (Y/n)", "Y")
+		probe, err := ask(reader, out, "Probe HTTP/HTTPS for resolved subdomains? (y/N)", "N")
 		if err != nil {
 			return cfg, err
 		}
-		cfg.probeSubdomains = !strings.EqualFold(strings.TrimSpace(probe), "n")
+		cfg.probeSubdomains = strings.EqualFold(strings.TrimSpace(probe), "y") || strings.EqualFold(strings.TrimSpace(probe), "yes")
 	}
 
 	if cfg.doFiles {
@@ -150,7 +167,7 @@ func promptConfig(reader *bufio.Reader, out io.Writer, target *url.URL) (scanCon
 }
 
 func ask(reader *bufio.Reader, out io.Writer, label, defaultValue string) (string, error) {
-	fmt.Fprintf(out, "%s [%s]: ", label, defaultValue)
+	fmt.Fprintf(out, "%s %s [%s]: ", newFindingPrinter(out).paint("36", "[?]"), label, defaultValue)
 	line, err := reader.ReadString('\n')
 	if err != nil && len(line) == 0 {
 		return "", err

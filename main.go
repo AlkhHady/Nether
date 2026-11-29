@@ -12,9 +12,12 @@ import (
 	"os/signal"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
+
+const netherVersion = "2.0.0"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -27,8 +30,9 @@ func main() {
 
 func run(ctx context.Context, input io.Reader, output io.Writer) error {
 	reader := bufio.NewReader(input)
-	printBanner(output)
-	fmt.Fprint(output, "Target URL (http:// or https://): ")
+	printer := newFindingPrinter(output)
+	printBanner(output, printer.color)
+	fmt.Fprintf(output, "%s Target URL (http:// or https://): ", printer.paint("36", "[?]"))
 	rawTarget, err := reader.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("read target: %w", err)
@@ -44,10 +48,11 @@ func run(ctx context.Context, input io.Reader, output io.Writer) error {
 	}
 	started := time.Now()
 	service := newHTTPService(cfg.timeout, cfg.rate, cfg.method)
+	service.onFinding = printer.finding
 	report := scanReport{Target: target.String(), Domain: cfg.domain, StartedAt: started.UTC().Format(time.RFC3339)}
 
 	if cfg.doDNS {
-		fmt.Fprintln(output, "\n[+] Subdomain enumeration")
+		fmt.Fprintf(output, "\n%s Subdomain enumeration\n", printer.paint("32", "[+]"))
 		results, dnsInfo, err := enumerateSubdomains(ctx, cfg, service)
 		if err != nil {
 			return fmt.Errorf("subdomain enumeration: %w", err)
@@ -67,8 +72,8 @@ func run(ctx context.Context, input io.Reader, output io.Writer) error {
 	}
 	var discoveredDirectories []enumResult
 	if cfg.doDirs {
-		fmt.Fprintln(output, "[+] Directory enumeration")
-		results, err := enumerateDirectories(ctx, cfg, service, target, baseline)
+		fmt.Fprintf(output, "%s Directory enumeration\n", printer.paint("32", "[+]"))
+		results, err := enumerateDirectoriesWithFindings(ctx, cfg, service, target, baseline)
 		if err != nil {
 			return fmt.Errorf("directory enumeration: %w", err)
 		}
@@ -78,19 +83,17 @@ func run(ctx context.Context, input io.Reader, output io.Writer) error {
 			}
 		}
 		report.Results = append(report.Results, results...)
-		fmt.Fprintf(output, "    Found %d potential resources\n", len(results))
 	}
 	if cfg.doFiles {
-		fmt.Fprintln(output, "[+] File enumeration")
+		fmt.Fprintf(output, "%s File enumeration\n", printer.paint("32", "[+]"))
 		results, err := enumerateFiles(ctx, cfg, service, target, baseline, discoveredDirectories)
 		if err != nil {
 			return fmt.Errorf("file enumeration: %w", err)
 		}
 		report.Results = append(report.Results, results...)
-		fmt.Fprintf(output, "    Found %d potential resources\n", len(results))
 	}
 	if cfg.doVHosts {
-		fmt.Fprintln(output, "\n[+] Virtual host enumeration")
+		fmt.Fprintf(output, "\n%s Virtual host enumeration\n", printer.paint("32", "[+]"))
 		results, info, err := enumerateVHosts(ctx, cfg, service, target)
 		if err != nil {
 			return fmt.Errorf("vhost enumeration: %w", err)
@@ -102,7 +105,7 @@ func run(ctx context.Context, input io.Reader, output io.Writer) error {
 
 	report.Results = dedupeResults(report.Results)
 	report.Duration = time.Since(started).Round(time.Millisecond).String()
-	printReport(output, report)
+	printSummary(output, report, printer)
 	if cfg.jsonPath != "" {
 		data, err := json.MarshalIndent(report, "", "  ")
 		if err != nil {
@@ -111,27 +114,96 @@ func run(ctx context.Context, input io.Reader, output io.Writer) error {
 		if err := os.WriteFile(cfg.jsonPath, append(data, '\n'), 0600); err != nil {
 			return fmt.Errorf("write JSON report: %w", err)
 		}
-		fmt.Fprintf(output, "\n[+] JSON report saved: %s\n", cfg.jsonPath)
+		fmt.Fprintf(output, "\n%s JSON report saved: %s\n", printer.paint("32", "[+]"), cfg.jsonPath)
 	}
 	return nil
 }
 
-func printBanner(out io.Writer) {
+func printBanner(out io.Writer, color bool) {
 	fmt.Fprintln(out, ` _   _ _____ _____ _   _ _____ ____
 | \ | | ____|_   _| | | | ____|  _ \
 |  \| |  _|   | | | |_| |  _| | |_) |
 | |\  | |___  | | |  _  | |___|  _ <
 |_| \_|_____| |_| |_| |_|_____|_| \_\`)
-	fmt.Fprintln(out, " ") 
-	fmt.Fprintln(out, "   Website Reconnaissance & Enumeration")
+	fmt.Fprintln(out, " ")
+	title := "   Website Reconnaissance & Enumeration"
+	if color {
+		title = "\033[1;36m" + title + "\033[0m"
+	}
+	fmt.Fprintln(out, title)
 	fmt.Fprintln(out, "   Use only on systems you are authorized to test.")
 	fmt.Fprintln(out, "  ")
-	fmt.Fprintln(out, "   Version : 1.0.0")
+	fmt.Fprintf(out, "   Version : %s\n", netherVersion)
 	fmt.Fprintln(out, "   Author  : Alkhalifi Zikri Hady")
 	fmt.Fprintln(out, "   Github  : github.com/AlkhHady/Nether")
 	fmt.Fprintln(out, "  ")
 	fmt.Fprintln(out, "   Copyright (c) 2026 AlkhHady")
 	fmt.Fprintln(out, strings.Repeat("-", 58))
+}
+
+type findingPrinter struct {
+	out   io.Writer
+	color bool
+	mu    sync.Mutex
+}
+
+func newFindingPrinter(out io.Writer) *findingPrinter {
+	printer := &findingPrinter{out: out}
+	if file, ok := out.(*os.File); ok && file == os.Stdout {
+		if info, err := file.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 && os.Getenv("NO_COLOR") == "" {
+			printer.color = true
+		}
+	}
+	return printer
+}
+
+func (p *findingPrinter) paint(code, value string) string {
+	if !p.color {
+		return value
+	}
+	return "\033[" + code + "m" + value + "\033[0m"
+}
+
+func (p *findingPrinter) finding(result enumResult) {
+	if result.Type == typeSubdomain && result.DNSStatus != "RESOLVED" {
+		return
+	}
+	name := result.Name
+	if result.Type == typeDirectory || result.Type == typeFile || result.Type == typeUnknown {
+		name = result.URL
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	marker := p.paint("32", "[+]")
+	fmt.Fprintf(p.out, "%s [%s/%s] %s", marker, result.Type, result.Confidence, name)
+	if result.StatusCode != 0 {
+		fmt.Fprintf(p.out, " (%d)", result.StatusCode)
+	}
+	if result.DNSStatus == "RESOLVED" {
+		fmt.Fprintf(p.out, " [%s]", strings.Join(result.IPs, ","))
+	}
+	if result.WildcardMatch {
+		fmt.Fprint(p.out, " [wildcard]")
+	}
+	fmt.Fprintln(p.out)
+}
+
+func printSummary(out io.Writer, report scanReport, printer *findingPrinter) {
+	counts := make(map[resourceType]int)
+	total := 0
+	for _, result := range report.Results {
+		if result.Type == typeSubdomain && result.DNSStatus != "RESOLVED" {
+			continue
+		}
+		counts[result.Type]++
+		total++
+	}
+	fmt.Fprintf(out, "\n%s Scan complete: %d findings | Duration: %s\n", printer.paint("32", "[+]"), total, report.Duration)
+	for _, kind := range []resourceType{typeSubdomain, typeVHost, typeDirectory, typeFile, typeUnknown} {
+		if counts[kind] > 0 {
+			fmt.Fprintf(out, "  %-10s %d\n", kind, counts[kind])
+		}
+	}
 }
 
 func countResolved(results []enumResult) int {

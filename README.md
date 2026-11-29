@@ -1,4 +1,4 @@
-# Nether
+# Nether 2.0
 
 Nether is a Go based website reconnaissance tool that combines DNS enumeration, directory and file discovery, and virtual host enumeration in a single CLI application. It uses response fingerprinting and baseline comparison to identify potential resources, rather than relying on HTTP status codes alone.
 
@@ -39,7 +39,7 @@ go run .
 
 ## Usage
 
-Nether starts an interactive configuration prompt when executed without flags.
+Nether starts an interactive configuration prompt when executed without flags. Findings are printed as they are discovered. Prompt and finding markers use terminal colors when stdout is interactive; set `NO_COLOR` to disable colors. Choose `balanced` for conservative scanning or `fast` for high concurrency and unlimited request rate, then adjust workers, rate, and timeout for the target.
 
 You will be asked to configure:
 
@@ -49,8 +49,9 @@ You will be asked to configure:
 | Base domain     | Domain used for DNS enumeration           |
 | Modules         | Subdomains, directories, files, or VHosts |
 | Wordlist        | Wordlist path                             |
-| Workers         | Maximum concurrent workers                |
-| Request rate    | HTTP requests per second                  |
+| Workers         | Maximum concurrent workers (1-500)        |
+| Request rate    | HTTP requests per second and DNS candidate lookups per second; 0 means unlimited |
+| Timeout         | Per-request timeout                       |
 | Recursion depth | Maximum directory recursion               |
 | HTTP method     | GET, HEAD, or OPTIONS                     |
 | File extensions | Extensions to search for                  |
@@ -67,12 +68,13 @@ Classification is heuristic. A `200 OK` response does not necessarily mean a res
 
 ## Limitations
 
-- Response bodies are limited to 1 MiB and are not saved.
+- Response fingerprints use at most the first 64 KiB of each response body; bodies are not saved.
 - Redirects are followed only within the same scheme, hostname, and port.
 - TLS certificate validation is not disabled.
 - Default HTTP request rate is 10 requests/second across HTTP modules.
-- DNS resolution runs concurrently and is not included in HTTP rate limiting.
-- Maximum worker count is 100.
+- DNS candidate lookups are paced separately at the configured request rate.
+- HTTP/HTTPS probing of resolved subdomains is opt-in and disabled by default.
+- Maximum worker count is 500.
 - Maximum recursion depth is 5.
 - Wildcard DNS matches are retained with low confidence.
 - Subdomain HTTP probing checks both HTTP and HTTPS on default ports. Custom ports use the original scheme and port.
