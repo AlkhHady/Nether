@@ -23,10 +23,6 @@ type pathOutcome struct {
 }
 
 func enumerateDirectories(ctx context.Context, cfg scanConfig, service *httpService, target *url.URL, baseline *httpResult) ([]enumResult, error) {
-	return enumerateDirectoriesWithFindings(ctx, cfg, service, target, baseline)
-}
-
-func enumerateDirectoriesWithFindings(ctx context.Context, cfg scanConfig, service *httpService, target *url.URL, baseline *httpResult) ([]enumResult, error) {
 	queue := []pathJob{{path: "", depth: 0}}
 	visited := make(map[string]struct{})
 	var found []enumResult
@@ -127,18 +123,6 @@ func enumerateFiles(ctx context.Context, cfg scanConfig, service *httpService, t
 	return found, nil
 }
 
-func scanPathJobs(ctx context.Context, workers int, jobs []pathJob, service *httpService, target *url.URL, baseline *httpResult, extensions []string, fileMode bool) []pathOutcome {
-	return scanPathJobStream(ctx, workers, func(ctx context.Context, jobCh chan<- pathJob) {
-		for _, job := range jobs {
-			select {
-			case <-ctx.Done():
-				return
-			case jobCh <- job:
-			}
-		}
-	}, service, target, baseline, extensions, fileMode)
-}
-
 func scanPathJobStream(ctx context.Context, workers int, produce func(context.Context, chan<- pathJob), service *httpService, target *url.URL, baseline *httpResult, extensions []string, fileMode bool) []pathOutcome {
 	if workers < 1 {
 		workers = 1
@@ -159,7 +143,7 @@ func scanPathJobStream(ctx context.Context, workers int, produce func(context.Co
 				if err != nil {
 					continue
 				}
-				if !fileMode && response.StatusCode >= 300 && response.StatusCode != http.StatusNotFound && responsesDiffer(response, baseline) {
+				if !fileMode && (response.StatusCode >= 400 || !responsesDiffer(response, baseline)) {
 					slashURL := *requestURL
 					if !strings.HasSuffix(slashURL.Path, "/") {
 						slashURL.Path += "/"
@@ -351,12 +335,15 @@ func enumerateVHosts(ctx context.Context, cfg scanConfig, service *httpService, 
 	}
 
 	results := make([]enumResult, 0)
-	jobCh := make(chan string)
-	resultCh := make(chan enumResult, len(jobs))
 	workers := cfg.workers
+	if workers < 1 {
+		workers = 1
+	}
 	if workers > len(jobs) {
 		workers = len(jobs)
 	}
+	jobCh := make(chan string)
+	resultCh := make(chan enumResult, workers*2)
 	var group sync.WaitGroup
 	for i := 0; i < workers; i++ {
 		group.Add(1)

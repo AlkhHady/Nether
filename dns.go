@@ -46,12 +46,15 @@ func enumerateSubdomains(ctx context.Context, cfg scanConfig, service *httpServi
 	type lookupResult struct {
 		candidate dnsCandidate
 	}
-	jobs := make(chan string)
-	results := make(chan lookupResult, len(candidates))
 	workers := cfg.workers
+	if workers < 1 {
+		workers = 1
+	}
 	if workers > len(candidates) {
 		workers = len(candidates)
 	}
+	jobs := make(chan string)
+	results := make(chan lookupResult, workers*2)
 	var group sync.WaitGroup
 	for i := 0; i < workers; i++ {
 		group.Add(1)
@@ -223,6 +226,9 @@ func probeResolvedSubdomains(ctx context.Context, cfg scanConfig, service *httpS
 	jobs := make(chan int)
 	var group sync.WaitGroup
 	workers := cfg.workers
+	if workers < 1 {
+		workers = 1
+	}
 	if workers > len(results) {
 		workers = len(results)
 	}

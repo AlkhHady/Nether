@@ -32,7 +32,7 @@ type scanConfig struct {
 	jsonPath        string
 }
 
-func promptConfig(reader *bufio.Reader, out io.Writer, target *url.URL) (scanConfig, error) {
+func promptConfig(reader *bufio.Reader, out io.Writer, target *url.URL, printer *findingPrinter) (scanConfig, error) {
 	cfg := scanConfig{
 		target:       target,
 		domain:       target.Hostname(),
@@ -47,7 +47,7 @@ func promptConfig(reader *bufio.Reader, out io.Writer, target *url.URL) (scanCon
 	}
 
 	var err error
-	if cfg.domain, err = ask(reader, out, "Base domain", cfg.domain); err != nil {
+	if cfg.domain, err = ask(reader, out, printer, "Base domain", cfg.domain); err != nil {
 		return cfg, err
 	}
 	cfg.domain, err = normalizeDomain(cfg.domain)
@@ -59,7 +59,7 @@ func promptConfig(reader *bufio.Reader, out io.Writer, target *url.URL) (scanCon
 	if net.ParseIP(cfg.domain) != nil {
 		moduleDefault = "2,3"
 	}
-	selection, err := ask(reader, out, "Modules: 1=Subdomains 2=Directories 3=Files 4=VHosts", moduleDefault)
+	selection, err := ask(reader, out, printer, "Modules: 1=Subdomains 2=Directories 3=Files 4=VHosts", moduleDefault)
 	if err != nil {
 		return cfg, err
 	}
@@ -84,7 +84,7 @@ func promptConfig(reader *bufio.Reader, out io.Writer, target *url.URL) (scanCon
 	if net.ParseIP(cfg.domain) != nil && (cfg.doDNS || cfg.doVHosts) {
 		return cfg, fmt.Errorf("DNS and VHost modules require a DNS base domain; use modules 2/3 for an IP-only target or enter its domain")
 	}
-	profile, err := ask(reader, out, "Performance profile (balanced/fast)", "balanced")
+	profile, err := ask(reader, out, printer, "Performance profile (balanced/fast)", "balanced")
 	if err != nil {
 		return cfg, err
 	}
@@ -97,7 +97,7 @@ func promptConfig(reader *bufio.Reader, out io.Writer, target *url.URL) (scanCon
 		return cfg, fmt.Errorf("performance profile must be balanced or fast")
 	}
 
-	if cfg.wordlistPath, err = ask(reader, out, "Wordlist path", cfg.wordlistPath); err != nil {
+	if cfg.wordlistPath, err = ask(reader, out, printer, "Wordlist path", cfg.wordlistPath); err != nil {
 		return cfg, err
 	}
 	cfg.words, err = loadWordlist(cfg.wordlistPath)
@@ -108,21 +108,21 @@ func promptConfig(reader *bufio.Reader, out io.Writer, target *url.URL) (scanCon
 		return cfg, fmt.Errorf("wordlist %q contains no usable entries", cfg.wordlistPath)
 	}
 
-	if cfg.workers, err = askInt(reader, out, "Workers (1-500)", cfg.workers, 1, 500); err != nil {
+	if cfg.workers, err = askInt(reader, out, printer, "Workers (1-500)", cfg.workers, 1, 500); err != nil {
 		return cfg, err
 	}
-	if cfg.rate, err = askInt(reader, out, "Request rate per second (0 = unlimited, max 10000)", cfg.rate, 0, 10000); err != nil {
+	if cfg.rate, err = askInt(reader, out, printer, "Request rate per second (0 = unlimited, max 10000)", cfg.rate, 0, 10000); err != nil {
 		return cfg, err
 	}
-	timeoutSeconds, err := askInt(reader, out, "Request timeout in seconds (1-60)", int(cfg.timeout/time.Second), 1, 60)
+	timeoutSeconds, err := askInt(reader, out, printer, "Request timeout in seconds (1-60)", int(cfg.timeout/time.Second), 1, 60)
 	if err != nil {
 		return cfg, err
 	}
 	cfg.timeout = time.Duration(timeoutSeconds) * time.Second
-	if cfg.depth, err = askInt(reader, out, "Directory recursion depth (0-5)", cfg.depth, 0, 5); err != nil {
+	if cfg.depth, err = askInt(reader, out, printer, "Directory recursion depth (0-5)", cfg.depth, 0, 5); err != nil {
 		return cfg, err
 	}
-	method, err := ask(reader, out, "HTTP method (GET, HEAD, or OPTIONS)", cfg.method)
+	method, err := ask(reader, out, printer, "HTTP method (GET, HEAD, or OPTIONS)", cfg.method)
 	if err != nil {
 		return cfg, err
 	}
@@ -132,7 +132,7 @@ func promptConfig(reader *bufio.Reader, out io.Writer, target *url.URL) (scanCon
 	}
 
 	if cfg.doDNS {
-		probe, err := ask(reader, out, "Probe HTTP/HTTPS for resolved subdomains? (y/N)", "N")
+		probe, err := ask(reader, out, printer, "Probe HTTP/HTTPS for resolved subdomains? (y/N)", "N")
 		if err != nil {
 			return cfg, err
 		}
@@ -140,7 +140,7 @@ func promptConfig(reader *bufio.Reader, out io.Writer, target *url.URL) (scanCon
 	}
 
 	if cfg.doFiles {
-		ext, err := ask(reader, out, "File extensions (comma-separated)", strings.Join(cfg.extensions, ","))
+		ext, err := ask(reader, out, printer, "File extensions (comma-separated)", strings.Join(cfg.extensions, ","))
 		if err != nil {
 			return cfg, err
 		}
@@ -150,14 +150,14 @@ func promptConfig(reader *bufio.Reader, out io.Writer, target *url.URL) (scanCon
 		}
 	}
 	if cfg.doVHosts {
-		if cfg.vhostIP, err = ask(reader, out, "VHost target IP (blank = resolve base domain)", ""); err != nil {
+		if cfg.vhostIP, err = ask(reader, out, printer, "VHost target IP (blank = resolve base domain)", ""); err != nil {
 			return cfg, err
 		}
 		if cfg.vhostIP != "" && net.ParseIP(cfg.vhostIP) == nil {
 			return cfg, fmt.Errorf("invalid VHost IP address %q", cfg.vhostIP)
 		}
 	}
-	if cfg.jsonPath, err = ask(reader, out, "JSON report path (none to disable)", cfg.jsonPath); err != nil {
+	if cfg.jsonPath, err = ask(reader, out, printer, "JSON report path (none to disable)", cfg.jsonPath); err != nil {
 		return cfg, err
 	}
 	if strings.EqualFold(cfg.jsonPath, "none") {
@@ -166,8 +166,8 @@ func promptConfig(reader *bufio.Reader, out io.Writer, target *url.URL) (scanCon
 	return cfg, nil
 }
 
-func ask(reader *bufio.Reader, out io.Writer, label, defaultValue string) (string, error) {
-	fmt.Fprintf(out, "%s %s [%s]: ", newFindingPrinter(out).paint("36", "[?]"), label, defaultValue)
+func ask(reader *bufio.Reader, out io.Writer, printer *findingPrinter, label, defaultValue string) (string, error) {
+	fmt.Fprintf(out, "%s %s [%s]: ", printer.paint("36", "[?]"), label, defaultValue)
 	line, err := reader.ReadString('\n')
 	if err != nil && len(line) == 0 {
 		return "", err
@@ -179,8 +179,8 @@ func ask(reader *bufio.Reader, out io.Writer, label, defaultValue string) (strin
 	return line, nil
 }
 
-func askInt(reader *bufio.Reader, out io.Writer, label string, defaultValue, min, max int) (int, error) {
-	value, err := ask(reader, out, label, strconv.Itoa(defaultValue))
+func askInt(reader *bufio.Reader, out io.Writer, printer *findingPrinter, label string, defaultValue, min, max int) (int, error) {
+	value, err := ask(reader, out, printer, label, strconv.Itoa(defaultValue))
 	if err != nil {
 		return 0, err
 	}

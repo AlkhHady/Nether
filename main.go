@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -42,7 +41,7 @@ func run(ctx context.Context, input io.Reader, output io.Writer) error {
 		return err
 	}
 
-	cfg, err := promptConfig(reader, output, target)
+	cfg, err := promptConfig(reader, output, target, printer)
 	if err != nil {
 		return err
 	}
@@ -68,12 +67,12 @@ func run(ctx context.Context, input io.Reader, output io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("create HTTP baseline: %w", err)
 		}
-		fmt.Fprintf(output, "\n[+] HTTP baseline: %d %s (%s)\n", baseline.StatusCode, http.StatusText(baseline.StatusCode), baseline.FinalURL)
+		fmt.Fprintf(output, "\n%s HTTP baseline: %d %s (%s)\n", printer.paint("32", "[+]"), baseline.StatusCode, http.StatusText(baseline.StatusCode), baseline.FinalURL)
 	}
 	var discoveredDirectories []enumResult
 	if cfg.doDirs {
 		fmt.Fprintf(output, "%s Directory enumeration\n", printer.paint("32", "[+]"))
-		results, err := enumerateDirectoriesWithFindings(ctx, cfg, service, target, baseline)
+		results, err := enumerateDirectories(ctx, cfg, service, target, baseline)
 		if err != nil {
 			return fmt.Errorf("directory enumeration: %w", err)
 		}
@@ -214,108 +213,4 @@ func countResolved(results []enumResult) int {
 		}
 	}
 	return count
-}
-
-func printReport(out io.Writer, report scanReport) {
-	fmt.Fprintln(out, "\n"+strings.Repeat("=", 58))
-	fmt.Fprintln(out, " ENUMERATION RESULTS")
-	fmt.Fprintln(out, strings.Repeat("=", 58))
-	for _, result := range report.Results {
-		fmt.Fprintf(out, "\n[%s] %s\n", result.Type, result.Name)
-		if result.DNSStatus != "" {
-			fmt.Fprintf(out, "  DNS:        %s\n", result.DNSStatus)
-			fmt.Fprintf(out, "  Records:    %s\n", joinOrUnknown(result.DNSRecords))
-			fmt.Fprintf(out, "  IP:         %s\n", joinOrUnknown(result.IPs))
-			if result.HTTPStatus != "" {
-				fmt.Fprintf(out, "  HTTP:       %s\n", result.HTTPStatus)
-			}
-			if result.HTTPSStatus != "" {
-				fmt.Fprintf(out, "  HTTPS:      %s\n", result.HTTPSStatus)
-			}
-			if result.WildcardMatch {
-				fmt.Fprintln(out, "  Note:       matches wildcard DNS baseline")
-			}
-		}
-		if result.StatusCode != 0 {
-			if result.DNSStatus == "" {
-				fmt.Fprintf(out, "  HTTP:       %d %s\n", result.StatusCode, httpStatus(result.StatusCode))
-				fmt.Fprintf(out, "  URL:        %s\n", result.FinalURL)
-			} else {
-				fmt.Fprintf(out, "  Probe URL:  %s\n", result.FinalURL)
-			}
-			fmt.Fprintf(out, "  Type:       %s\n", valueOrUnknown(result.ContentType))
-			if result.ContentDisposition != "" {
-				fmt.Fprintf(out, "  Disposition: %s\n", result.ContentDisposition)
-			}
-			if result.Server != "" {
-				fmt.Fprintf(out, "  Server:     %s\n", result.Server)
-			}
-			fmt.Fprintf(out, "  Size:       %s\n", formatSize(result.Size, result.SizeKnown))
-			if result.Title != "" {
-				fmt.Fprintf(out, "  Title:      %s\n", result.Title)
-			}
-			if result.Location != "" {
-				fmt.Fprintf(out, "  Location:   %s\n", result.Location)
-			}
-		}
-		if result.Confidence != "" {
-			fmt.Fprintf(out, "  Confidence: %s\n", result.Confidence)
-		}
-		if result.Interesting {
-			fmt.Fprintln(out, "  Note:       potentially interesting resource name; verify manually")
-		}
-		for _, evidence := range result.Evidence {
-			fmt.Fprintf(out, "  Evidence:   %s\n", evidence)
-		}
-	}
-	if report.VHost != nil {
-		fmt.Fprintf(out, "\nVHost baseline (%s): %s\n", report.VHost.TargetIP, report.VHost.Baseline)
-		fmt.Fprintf(out, "VHost catch-all: %s\n", report.VHost.CatchAll)
-	}
-	if report.DNS != nil {
-		fmt.Fprintf(out, "\nDNS wildcard: %t", report.DNS.Wildcard)
-		if len(report.DNS.WildcardIPs) > 0 {
-			fmt.Fprintf(out, " (%s)", strings.Join(report.DNS.WildcardIPs, ", "))
-		}
-		fmt.Fprintln(out)
-		fmt.Fprintf(out, "DNS duplicate-IP groups:\n")
-		if len(report.DNS.DuplicateIPs) == 0 {
-			fmt.Fprintln(out, "  None found")
-		}
-		ips := make([]string, 0, len(report.DNS.DuplicateIPs))
-		for ip := range report.DNS.DuplicateIPs {
-			ips = append(ips, ip)
-		}
-		sort.Strings(ips)
-		for _, ip := range ips {
-			fmt.Fprintf(out, "  %s: %s\n", ip, strings.Join(report.DNS.DuplicateIPs[ip], ", "))
-		}
-		if len(report.DNS.ApexRecords) > 0 {
-			fmt.Fprintf(out, "  Apex records: %s\n", strings.Join(report.DNS.ApexRecords, "; "))
-		}
-	}
-	counts := make(map[resourceType]int)
-	for _, result := range report.Results {
-		counts[result.Type]++
-	}
-	fmt.Fprintf(out, "\nSummary: %d resources | Duration: %s\n", len(report.Results), report.Duration)
-	for _, kind := range []resourceType{typeSubdomain, typeVHost, typeDirectory, typeFile, typeUnknown} {
-		if counts[kind] > 0 {
-			fmt.Fprintf(out, "  %-10s %d\n", kind, counts[kind])
-		}
-	}
-}
-
-func httpStatus(code int) string {
-	if text := http.StatusText(code); text != "" {
-		return text
-	}
-	return "Unknown Status"
-}
-
-func joinOrUnknown(values []string) string {
-	if len(values) == 0 {
-		return "unknown"
-	}
-	return strings.Join(values, ", ")
 }

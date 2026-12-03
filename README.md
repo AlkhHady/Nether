@@ -1,16 +1,16 @@
 # Nether 2.0
 
-Nether is a Go based website reconnaissance tool that combines DNS enumeration, directory and file discovery, and virtual host enumeration in a single CLI application. It uses response fingerprinting and baseline comparison to identify potential resources, rather than relying on HTTP status codes alone.
+Nether is a Go-based web reconnaissance CLI that combines DNS, directory, file, and virtual host enumeration. Rather than trusting HTTP status codes alone, it compares responses against a baseline and inspects headers, titles, and body hashes to classify findings.
 
 ## Features
 
-- **Subdomain Enumeration:** DNS resolution (A/AAAA), CNAME detection, apex DNS records, wildcard detection, and duplicate IP grouping.
-- **Directory Enumeration:** Wordlist based discovery with bounded recursive scanning.
-- **File Enumeration:** Extension based discovery with Content-Type and Content-Disposition analysis.
-- **VHost Enumeration:** Host header and TLS SNI-based discovery using a pinned destination IP.
-- **Resource Classification:** Classifies findings as `SUBDOMAIN`, `VHOST`, `DIRECTORY`, `FILE`, or `UNKNOWN`, with supporting evidence and confidence levels.
-- **HTTP Analysis:** Response metadata, redirects, page titles, and body characteristics.
-- **JSON Reporting:** Export enumeration results to JSON.
+- Subdomain enumeration with A/AAAA resolution, CNAME and apex record lookups, wildcard filtering, and duplicate-IP grouping
+- Wordlist-based directory discovery with bounded recursion
+- File discovery across configured extensions using `Content-Type` and `Content-Disposition` checks
+- Virtual host discovery using `Host` headers and TLS SNI against a pinned target IP
+- Evidence-backed classification (`SUBDOMAIN`, `VHOST`, `DIRECTORY`, `FILE`, `UNKNOWN`) with confidence levels
+- HTTP metadata capture for redirects, page titles, headers, and response sizes
+- Optional JSON report export
 
 ## Requirements
 
